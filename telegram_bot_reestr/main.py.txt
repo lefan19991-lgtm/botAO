@@ -1,0 +1,128 @@
+import asyncio
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import Command
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.context import FSMContext
+from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
+import openpyxl
+from datetime import datetime, timedelta
+import os
+
+# Токен бота
+BOT_TOKEN = "8285869293:AAEdzj7mNVlRsddiOv_Lnf8ezYHB8vRCEPI"  # ЗАМЕНИ НА СВОЙ ТОКЕН
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
+# ID твоего Telegram (нужно для отправки Excel)
+YOUR_TELEGRAM_ID = 6058060158  # ЗАМЕНИ НА СВОЙ ID
+
+# Класс для хранения состояний
+class Form(StatesGroup):
+    waiting_for_device_type = State()
+    waiting_for_serial = State()
+    waiting_for_contract = State()
+
+# Словарь для хранения данных
+data = []
+
+# Клавиатура
+def get_main_keyboard():
+    keyboard = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Начать")]
+        ],
+        resize_keyboard=True
+    )
+    return keyboard
+
+def get_device_keyboard():
+    keyboard = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Роутер"), KeyboardButton(text="Приставка")]
+        ],
+        resize_keyboard=True
+    )
+    return keyboard
+
+# Команда /start
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message, state: FSMContext):
+    await message.answer("Нажмите 'Начать'", reply_markup=get_main_keyboard())
+
+@dp.message(lambda message: message.text == "Начать")
+async def start_process(message: types.Message, state: FSMContext):
+    await message.answer("Выберите тип оборудования", reply_markup=get_device_keyboard())
+    await state.set_state(Form.waiting_for_device_type)
+
+@dp.message(Form.waiting_for_device_type)
+async def process_device_type(message: types.Message, state: FSMContext):
+    if message.text not in ["Роутер", "Приставка"]:
+        await message.answer("Выберите 'Роутер' или 'Приставка'")
+        return
+    await state.update_data(device_type=message.text)
+    await message.answer("Введите серийный номер:")
+    await state.set_state(Form.waiting_for_serial)
+
+@dp.message(Form.waiting_for_serial)
+async def process_serial(message: types.Message, state: FSMContext):
+    await state.update_data(serial=message.text)
+    await message.answer("Введите номер договора:")
+    await state.set_state(Form.waiting_for_contract)
+
+@dp.message(Form.waiting_for_contract)
+async def process_contract(message: types.Message, state: FSMContext):
+    user_data = await state.get_data()
+    device_type = user_data['device_type']
+    serial = message.text
+
+    # Сохраняем данные
+    data.append({
+        'date': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'type': device_type,
+        'serial': serial,
+        'contract': message.text
+    })
+
+    await message.answer("Данные сохранены!")
+    await state.clear()
+
+# Функция для генерации Excel
+def create_excel():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Реестр"
+    ws.append(["Дата", "Тип", "Серийный номер", "Номер договора"])
+    for row in data:
+        ws.append([row['date'], row['type'], row['serial'], row['contract']])
+    filename = f"reestr_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
+    wb.save(filename)
+    return filename
+
+# Функция отправки Excel
+async def send_excel():
+    if not data:
+        await bot.send_message(YOUR_TELEGRAM_ID, "За неделю не было добавлено данных.")
+        return
+    file_path = create_excel()
+    with open(file_path, 'rb') as f:
+        await bot.send_document(YOUR_TELEGRAM_ID, types.FSInputFile(f.name))
+    os.remove(file_path)
+
+# Планировщик (каждый понедельник в 10:00)
+async def scheduler():
+    while True:
+        now = datetime.now()
+        # Проверяем, что сейчас понедельник и 10:00
+        if now.weekday() == 0 and now.hour == 10 and now.minute == 0:
+            await send_excel()
+            await asyncio.sleep(60)  # чтобы не отправляло повторно в эту минуту
+        await asyncio.sleep(60)  # проверяем каждую минуту
+
+# Запуск бота и планировщика
+async def main():
+    task1 = asyncio.create_task(dp.start_polling(bot))
+    task2 = asyncio.create_task(scheduler())
+    await asyncio.gather(task1, task2)
+
+if __name__ == '__main__':
+    asyncio.run(main())
